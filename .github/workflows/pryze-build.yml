@@ -1,0 +1,91 @@
+name: Pryze Qt build
+
+# Builds this branch of qtbase for Windows (MSVC 2022, x64, release) and
+# publishes it as a GitHub release that umt-desktop downloads:
+#   qt-<version>-win64_msvc2022_64.zip   installed Qt, windeployqt from qttools, licenses/
+#   qtbase-<version>-src.zip             the exact source built, for the LGPL
+#   SHA256SUMS
+# Tag a commit with pryze-v<qt version>-<n>, e.g. pryze-v6.11.1-1, to build it.
+
+on:
+  push:
+    tags: ["pryze-v*"]
+
+permissions:
+  contents: write # create the release
+
+concurrency:
+  group: pryze-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      QT_VERSION: "6.11.1"
+      QT_ARCH: win64_msvc2022_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: qtbase
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      - name: Configure qtbase
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build-qtbase | Out-Null
+          Set-Location build-qtbase
+          ..\qtbase\configure.bat -prefix "$env:RUNNER_TEMP\qt" -release -opensource -confirm-license `
+            -nomake examples -nomake tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and install qtbase
+        shell: pwsh
+        run: |
+          cmake --build build-qtbase --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build-qtbase
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Apps ship these next to the Qt DLLs (LGPL-3.0 refers to the GPL-3.0 text).
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\qt\licenses" | Out-Null
+          Copy-Item qtbase\LICENSES\LGPL-3.0-only.txt, qtbase\LICENSES\GPL-3.0-only.txt "$env:RUNNER_TEMP\qt\licenses\"
+
+      # windeployqt lives in qttools; only the tool is built, and it isn't shipped with the app.
+      - name: Build windeployqt
+        shell: pwsh
+        run: |
+          git clone --quiet --depth 1 --branch "v$env:QT_VERSION" https://github.com/qt/qttools.git qttools
+          New-Item -ItemType Directory -Force build-qttools | Out-Null
+          Set-Location build-qttools
+          & "$env:RUNNER_TEMP\qt\bin\qt-configure-module.bat" ..\qttools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build . --target windeployqt --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item (Get-ChildItem -Recurse -Filter windeployqt.exe | Select-Object -First 1).FullName "$env:RUNNER_TEMP\qt\bin\"
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $binary = "qt-$env:QT_VERSION-$env:QT_ARCH.zip"
+          $source = "qtbase-$env:QT_VERSION-src.zip"
+          7z a -tzip -mx=5 "dist\$binary" "$env:RUNNER_TEMP\qt\*" | Out-Null
+          git -C qtbase archive --format=zip --prefix="qtbase-$env:QT_VERSION/" -o "..\dist\$source" HEAD
+          Set-Location dist
+          Get-ChildItem -File | ForEach-Object {
+            "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content -Encoding ascii SHA256SUMS
+          Get-Content SHA256SUMS
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist\* --repo "${{ github.repository }}" `
+            --title "Qt $env:QT_VERSION (${{ github.ref_name }})" `
+            --notes "qtbase $env:QT_VERSION built from ${{ github.sha }} for Windows (MSVC 2022, x64, release). The source zip is the exact source of this build (LGPL-3.0)."

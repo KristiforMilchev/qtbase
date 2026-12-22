@@ -2,7 +2,7 @@ name: Pryze Qt build
 
 # Builds this branch of qtbase for Windows (MSVC 2022, x64, release) and
 # publishes it as a GitHub release that umt-desktop downloads:
-#   qt-<version>-win64_msvc2022_64.zip   installed Qt, windeployqt from qttools, licenses/
+#   qt-<version>-win64_msvc2022_64.zip   installed Qt (windeployqt included), licenses/
 #   qtbase-<version>-src.zip             the exact source built, for the LGPL
 #   SHA256SUMS
 # Tag a commit with pryze-v<qt version>-<n>, e.g. pryze-v6.11.1-1, to build it.
@@ -53,19 +53,6 @@ jobs:
           # Apps ship these next to the Qt DLLs (LGPL-3.0 refers to the GPL-3.0 text).
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\qt\licenses" | Out-Null
           Copy-Item qtbase\LICENSES\LGPL-3.0-only.txt, qtbase\LICENSES\GPL-3.0-only.txt "$env:RUNNER_TEMP\qt\licenses\"
-
-      # windeployqt lives in qttools; only the tool is built, and it isn't shipped with the app.
-      - name: Build windeployqt
-        shell: pwsh
-        run: |
-          git clone --quiet --depth 1 --branch "v$env:QT_VERSION" https://github.com/qt/qttools.git qttools
-          New-Item -ItemType Directory -Force build-qttools | Out-Null
-          Set-Location build-qttools
-          & "$env:RUNNER_TEMP\qt\bin\qt-configure-module.bat" ..\qttools
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build . --target windeployqt --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item (Get-ChildItem -Recurse -Filter windeployqt.exe | Select-Object -First 1).FullName "$env:RUNNER_TEMP\qt\bin\"
 
       - name: Package
         shell: pwsh
